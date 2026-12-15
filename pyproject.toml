@@ -21,10 +21,10 @@ hopfield = [
 ]
 
 [tool.setuptools.packages.find]
-include = ["predictive_coding*", "numpy_predictive_coding*", "hopfield_jax*"]
+include = ["numpy_predictive_coding*", "hopfield_jax*"]
 
 [tool.pytest.ini_options]
-testpaths = ["tests", "hopfield_jax/tests"]
+testpaths = ["numpy_predictive_coding/tests", "hopfield_jax/tests"]
 markers = [
     "slow: statistical and end-to-end tests",
 ]

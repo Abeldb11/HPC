@@ -48,6 +48,11 @@ def all_models(small_patterns):
 
 @pytest.fixture
 def synthetic_mnist():
-    x_tr, y_tr = synthetic_digits(make_key(10, 1), n_per_class=20, noise=0.1)
-    x_te, y_te = synthetic_digits(make_key(10, 2), n_per_class=10, noise=0.1)
+    x_all, y_all = synthetic_digits(make_key(10, 1), n_per_class=30, noise=0.1)
+    x_all = x_all.reshape(10, 30, -1)
+    y_all = y_all.reshape(10, 30)
+    x_tr = x_all[:, :20, :].reshape(-1, x_all.shape[-1])
+    y_tr = y_all[:, :20].reshape(-1)
+    x_te = x_all[:, 20:, :].reshape(-1, x_all.shape[-1])
+    y_te = y_all[:, 20:].reshape(-1)
     return x_tr, y_tr, x_te, y_te

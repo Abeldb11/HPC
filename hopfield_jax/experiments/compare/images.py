@@ -27,9 +27,14 @@ def _get_image_data(cfg: dict[str, Any], mode: str) -> tuple[np.ndarray, np.ndar
         return x_tr, y_tr, x_te, y_te, False
     except FileNotFoundError:
         if icfg.get("allow_synthetic", False) or mode == "quick":
-            x_tr, y_tr = synthetic_digits(make_key(0, 99), n_per_class=40)
-            x_te, y_te = synthetic_digits(make_key(1, 99), n_per_class=20)
-            return np.asarray(x_tr), np.asarray(y_tr), np.asarray(x_te), np.asarray(y_te), True
+            x_all, y_all = synthetic_digits(make_key(0, 99), n_per_class=60)
+            x_all = np.asarray(x_all).reshape(10, 60, -1)
+            y_all = np.asarray(y_all).reshape(10, 60)
+            x_tr = x_all[:, :40, :].reshape(-1, x_all.shape[-1])
+            y_tr = y_all[:, :40].reshape(-1)
+            x_te = x_all[:, 40:, :].reshape(-1, x_all.shape[-1])
+            y_te = y_all[:, 40:].reshape(-1)
+            return x_tr, y_tr, x_te, y_te, True
         raise
 
 

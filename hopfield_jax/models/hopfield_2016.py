@@ -10,7 +10,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 from functools import partial
-from typing import Any
+from typing import Any, ClassVar
 
 import jax
 import jax.numpy as jnp
@@ -53,7 +53,7 @@ class DenseAM:
     scale: float = 1.0
     default_max_sweeps: int = 100
 
-    name: str = "hopfield_2016"
+    name: ClassVar[str] = "hopfield_2016"
 
     @property
     def n_units(self) -> int:

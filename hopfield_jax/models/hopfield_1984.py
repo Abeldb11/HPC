@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from functools import partial
-from typing import Any
+from typing import Any, ClassVar
 
 import jax
 import jax.numpy as jnp
@@ -87,7 +87,7 @@ class Hopfield1984:
     kappa: float = 0.5
     input_scale: float = 0.5
 
-    name: str = "hopfield_1984"
+    name: ClassVar[str] = "hopfield_1984"
 
     @property
     def n_units(self) -> int:

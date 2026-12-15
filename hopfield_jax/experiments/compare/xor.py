@@ -28,20 +28,18 @@ def xor_table(cfg: dict[str, Any], mode: str, out_dir: Path, **kw: Any) -> Exper
         inputs = mems[:, :2]
         targets = mems[:, 2]
         clamp = jnp.array([True, True, False])
+        z0_all = jnp.stack([jnp.where(jax.random.bernoulli(make_key(0, r, 7), 0.5, shape=(4, 1)), 1.0, -1.0) for r in range(repeats)])
+        cues_all = jnp.concatenate([jnp.broadcast_to(inputs[None, :, :], (repeats, 4, 2)), z0_all], axis=2)
+        recall_keys = jnp.stack([make_key(0, r, 8) for r in range(repeats)])
         rows = []
         for var in cfg["models"]:
             model = build_from_variant(var, cfg, mems)
-            correct = 0
-            total = 0
-            for r in range(repeats):
-                k = make_key(0, r, 7)
-                z0 = jnp.where(jax.random.bernoulli(k, 0.5, shape=(4, 1)), 1.0, -1.0)
-                cues = jnp.concatenate([inputs, z0], axis=1)
-                res = model.recall(cues, make_key(0, r, 8), clamp=clamp)
-                # Tie counts as failure: check both z0=+1 and z0=-1 agree with target
-                correct += int(jnp.sum(res.state[:, 2] == targets))
-                total += 4
-            rows.append({"variant": var["id"], "accuracy": correct / total})
+            @jax.jit
+            def _run_all(c_batch, k_batch):
+                return jax.vmap(lambda c, k: model.recall(c, k, clamp=clamp).state)(c_batch, k_batch)
+            states = _run_all(cues_all, recall_keys)
+            correct = int(jnp.sum(states[:, :, 2] == targets[None, :]))
+            rows.append({"variant": var["id"], "accuracy": correct / (repeats * 4)})
         save_result(out_dir / "data" / "xor_table", {"rows": rows})
         acc_map = {r["variant"]: r["accuracy"] for r in rows}
         claims = [

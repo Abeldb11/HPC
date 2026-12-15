@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 from pathlib import Path
 from typing import Any
 
@@ -32,6 +33,14 @@ def _get_image_data(cfg: dict[str, Any], mode: str) -> tuple[np.ndarray, np.ndar
         raise
 
 
+def _var_for_mode(var: dict[str, Any], mode: str) -> dict[str, Any]:
+    if mode != "quick" or not var["id"].startswith("h84_"):
+        return var
+    v = copy.deepcopy(var)
+    v.setdefault("override", {}).setdefault("run", {}).update({"t_max": 30.0, "tol": 1e-4})
+    return v
+
+
 def image_recall(cfg: dict[str, Any], mode: str, out_dir: Path, **kw: Any) -> ExperimentResult:
     timer = Timer()
     with timer:
@@ -44,7 +53,7 @@ def image_recall(cfg: dict[str, Any], mode: str, out_dir: Path, **kw: Any) -> Ex
         for K in K_list:
             pats = binarize(x_tr[:K], thresh=float(icfg["binarize"])).astype(jnp.float64)
             for var in cfg["models"]:
-                model = build_from_variant(var, cfg, pats)
+                model = build_from_variant(_var_for_mode(var, mode), cfg, pats)
                 for noise in icfg["noise"][:2] if mode == "quick" else icfg["noise"]:
                     cues = flip_fraction(make_key(0, K, int(noise * 100)), pats[:n_q], float(noise))
                     res = model.recall(cues, make_key(0, K, 1))
@@ -66,7 +75,7 @@ def label_completion(cfg: dict[str, Any], mode: str, out_dir: Path, **kw: Any) -
         cues = jnp.concatenate([imgs, -jnp.ones_like(lbls)], axis=1)
         rows = []
         for var in cfg["models"]:
-            model = build_from_variant(var, cfg, pats)
+            model = build_from_variant(_var_for_mode(var, mode), cfg, pats)
             res = model.recall(cues, make_key(0, K, 3), clamp=clamp)
             acc = float(jnp.mean(jnp.all(res.state[:, imgs.shape[1] :] == lbls, axis=1)))
             rows.append({"variant": var["id"], "K": K, "label_accuracy": acc, "synthetic": is_syn})

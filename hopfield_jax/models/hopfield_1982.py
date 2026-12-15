@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from functools import partial
-from typing import Any
+from typing import Any, ClassVar
 
 import jax
 import jax.numpy as jnp
@@ -43,7 +43,7 @@ class Hopfield1982:
     weight_norm: str = "none"
     default_max_sweeps: int = 50
 
-    name: str = "hopfield_1982"
+    name: ClassVar[str] = "hopfield_1982"
 
     @property
     def n_units(self) -> int:

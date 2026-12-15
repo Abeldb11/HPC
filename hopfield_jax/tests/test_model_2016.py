@@ -139,10 +139,12 @@ def test_training_gradients_and_smoke(synthetic_mnist):
 
     # Smoke training on synthetic_mnist
     x_tr, y_tr, x_te, y_te = synthetic_mnist
+    x_tr_pm1 = 2.0 * np.array(x_tr, dtype=np.float32) - 1.0
+    x_te_pm1 = 2.0 * np.array(x_te, dtype=np.float32) - 1.0
     tcfg = {
         "model": {"name": "hopfield_2016", "energy": "rect", "n": 3, "classifier": {"form": "feedforward"}},
-        "train": {"K": 60, "epochs": 6, "batch_per_class": 10, "m_exponent": 2, "eval_every": 3},
+        "train": {"K": 60, "epochs": 15, "batch_per_class": 10, "m_exponent": 2, "eval_every": 5, "T_i": 20.0, "T_f": 10.0, "lr0": 0.05},
     }
-    out = train(make_key(8), tcfg, (np.array(x_tr), np.array(y_tr), np.array(x_te), np.array(y_te)))
+    out = train(make_key(8), tcfg, (x_tr_pm1, np.array(y_tr), x_te_pm1, np.array(y_te)))
     assert out["history"]["train_loss"][-1] < out["history"]["train_loss"][0]
     assert out["history"]["test_error"][-1] < 50.0

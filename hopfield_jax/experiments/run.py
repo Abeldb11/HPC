@@ -143,6 +143,24 @@ def _load_registry() -> dict[str, dict[str, Callable[..., ExperimentResult]]]:
     }
 
 
+def resolve_group(cfg: dict[str, Any], target: str, cli_group: str | None = None) -> str | None:
+    """Pick the variant group for ``target`` and write it to ``cfg['protocol']['group']``.
+
+    Precedence: ``--group`` > explicit ``--set protocol.group=...`` > ``protocol.target_groups[target]``
+    > ``protocol.group`` already in the config. Configs without a ``protocol`` block are left alone.
+    """
+    proto = cfg.get("protocol")
+    if not isinstance(proto, dict):
+        return None
+    if cli_group:
+        proto["group"] = cli_group
+    elif "protocol.group" not in cfg.get("_overrides", {}):
+        tg = proto.get("target_groups", {}).get(target)
+        if tg:
+            proto["group"] = tg
+    return proto.get("group")
+
+
 def _default_config_for(target: str) -> Path:
     root = Path(__file__).resolve().parent.parent / "config"
     if target.startswith("paper_"):
@@ -191,6 +209,12 @@ def build_report(out_dir: Path) -> Path:
             "> **WARNING — SYNTHETIC DATA:** One or more tables below were generated "
             "using `synthetic_digits` fallback rather than prepared real datasets."
         )
+    groups_used = sorted({
+        f"{json.loads(sf.read_text(encoding='utf-8')).get('target')}: {json.loads(sf.read_text(encoding='utf-8')).get('group')}"
+        for sf in summary_files
+    })
+    if groups_used:
+        sections.append("**Variant group per target:** " + "; ".join(f"`{g}`" for g in groups_used))
     sections.append("## 1. Paper Claims & Verdicts\n\n" + tabulate_md(claims_rows))
     if deviations:
         sections.append("## 2. Logged Deviations\n\n" + tabulate_md(deviations))
@@ -231,12 +255,13 @@ def build_report(out_dir: Path) -> Path:
     return report_path
 
 
-def _save_summary(out_dir: Path, target: str, res: ExperimentResult, cfg_hash: str) -> None:
+def _save_summary(out_dir: Path, target: str, res: ExperimentResult, cfg_hash: str, group: str | None = None) -> None:
     sdir = out_dir / "summaries"
     sdir.mkdir(parents=True, exist_ok=True)
     payload = asdict(res)
     payload["target"] = target
     payload["config_hash"] = cfg_hash
+    payload["group"] = group
     with (sdir / f"summary_{target}_{res.id}.json").open("w", encoding="utf-8") as f:
         json.dump(payload, f, indent=2, default=str)
 
@@ -250,6 +275,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--seed", type=int, default=None)
     parser.add_argument("--out", type=str, default="hopfield_jax/results")
     parser.add_argument("--set", dest="overrides", action="append", default=[], help="Dotted override a.b=val")
+    parser.add_argument("--group", type=str, default=None, help="Variant group (core | modern | dev) for every target; overrides protocol.target_groups")
     parser.add_argument("--no-x64", action="store_true", help="Disable float64")
     parser.add_argument("--list", action="store_true", help="List experiment ids for target")
     parser.add_argument("--all", action="store_true", help="Run all targets and build REPORT.md")
@@ -287,7 +313,9 @@ def main(argv: list[str] | None = None) -> int:
         if args.seed is not None:
             overrides.append(f"run.seed={args.seed}")
         cfg = load_config(cfg_path, overrides=overrides)
+        group = resolve_group(cfg, tgt, args.group)
         chash = config_hash(cfg)
+        print(f"[hopfield_jax] {tgt}: variant group = {group}")
 
         exp_map = registry[tgt]
         exp_ids = [args.experiment] if (args.experiment and not args.all) else list(exp_map.keys())
@@ -296,7 +324,7 @@ def main(argv: list[str] | None = None) -> int:
                 raise KeyError(f"Unknown experiment {eid!r} in {tgt}; available: {list(exp_map)}")
             print(f"-> Running {tgt}.{eid} (mode={args.mode})")
             res = exp_map[eid](cfg, args.mode, out_root / tgt)
-            _save_summary(out_root, tgt, res, chash)
+            _save_summary(out_root, tgt, res, chash, group)
 
     report = build_report(out_root)
     print(f"[hopfield_jax] Report written to {report}")

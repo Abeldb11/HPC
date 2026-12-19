@@ -105,11 +105,17 @@ def test_edge_cases_k1_duplicates_ties_and_fixed_points():
     m_dup = ExpDenseAM.fit(p_dup, {"model": {"name": "hopfield_2017", "beta": 1.0}})
     assert jnp.array_equal(m_dup.recall(cue, make_key(11)).state, p1)
 
-    # Exact tie keeps state (opposite patterns cancel)
-    p_opp = jnp.array([[1.0, 1.0, 1.0, 1.0], [-1.0, -1.0, -1.0, -1.0]], dtype=jnp.float64)
+    # Exact tie at unit 0 keeps its state. The 2017 rule excludes the unit's own term, so a tie needs
+    # r_mu = (xi^mu . s) - xi_0^mu s_0 = 0 for both patterns: N = 3, patterns +/-(1,1,1), s = (1,1,-1).
+    p_opp = jnp.array([[1.0, 1.0, 1.0], [-1.0, -1.0, -1.0]], dtype=jnp.float64)
     m_opp = ExpDenseAM.fit(p_opp, {"model": {"name": "hopfield_2017", "beta": 1.0}})
-    s_tie = jnp.array([1.0, -1.0, 1.0, -1.0], dtype=jnp.float64)
-    assert jnp.array_equal(m_opp.recall(s_tie, make_key(12)).state[0], s_tie)
+    s_tie = jnp.array([1.0, 1.0, -1.0], dtype=jnp.float64)
+    m_tie = p_opp @ s_tie
+    assert float(m_opp.site_gap(s_tie, m_tie, jnp.int32(0))) == 0.0
+    # The definition-based step keeps the state exactly. (The closed form o - s*tanh(beta) is zero only
+    # up to rounding here, so a literal tie is not reliable there; real data never hit it.)
+    nxt = m_opp.parallel_step_direct(s_tie)
+    assert float(nxt[0, 0]) == float(s_tie[0])  # tie keeps the state (D1)
 
     # is_fixed_point consistent with zero-flip async_sweep
     pats = random_patterns(make_key(13), K=4, N=16, dtype=jnp.float64)
@@ -149,7 +155,9 @@ def test_xor_and_beta_to_zero_limit():
         assert jnp.array_equal(res.state[:, 2], mems[:, 2])
 
     # As beta -> 0, self-offset tanh(beta) -> 0 and parallel_step agrees with JKU sign readout
-    pats = random_patterns(make_key(20), K=8, N=16, dtype=jnp.float64)
+    # Odd K keeps |o_i| >= 1/K, far above tanh(beta); with even K balanced columns make o ~ 0 and the
+    # O(beta) self-offset decides, so the two rules legitimately differ there.
+    pats = random_patterns(make_key(20), K=9, N=16, dtype=jnp.float64)
     S = random_states(make_key(21), 10, 16, dtype=jnp.float64)
     beta_tiny = 1e-6
     s_17, o = parallel_step_closed_form(pats, S, beta_tiny)

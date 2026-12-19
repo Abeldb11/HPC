@@ -34,7 +34,7 @@ jobs:
           python-version: "3.11"
       - name: Install packages with official JKU extra (CPU torch)
         run: |
-          pip install --index-url https://download.pytorch.org/whl/cpu torch>=2.2
+          pip install "torch>=2.2" --extra-index-url https://download.pytorch.org/whl/cpu
           pip install -e ".[dev,hopfield,jku]"
       - name: Run official JKU parity gates (G-J1, G-J2, G-J3)
         env:

@@ -20,6 +20,16 @@ groups:
 
 protocol:
   group: core
+  # Variant group used by each target when --group / --set protocol.group is not given.
+  # capacity stays on `core` on purpose: the O(K^2) stability test is too slow for the
+  # exponential models at the pairwise N range; their capacity is measured by the
+  # `exponential` and `paper_2017` targets instead.
+  target_groups:
+    images: modern
+    xor: modern
+    resources: modern
+    robustness: modern
+    capacity: core
   exp_group: modern
   seeds: [0, 1, 2, 3, 4]
   success: {criterion: abs_overlap, threshold: 0.95}

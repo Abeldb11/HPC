@@ -33,7 +33,10 @@ def xor_table(cfg: dict[str, Any], mode: str, out_dir: Path, **kw: Any) -> Exper
         recall_keys = jnp.stack([make_key(0, r, 8) for r in range(repeats)])
         rows = []
         for var in select_variants(cfg):
-            model = build_from_variant(var, cfg, mems)
+            try:
+                model = build_from_variant(var, cfg, mems)
+            except ModuleNotFoundError:  # optional JKU extra not installed
+                continue
             @jax.jit
             def _run_all(c_batch, k_batch):
                 return jax.vmap(lambda c, k: model.recall(c, k, clamp=clamp).state)(c_batch, k_batch)

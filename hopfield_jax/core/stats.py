@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from typing import Any, Callable
 
 import numpy as np
@@ -226,6 +227,60 @@ def compare_growth_models(
         "r2_exp": float(r2_exp),
         "r2_power": float(r2_pow),
     }
+
+
+def censor_aware_growth_fit(
+    N: list[float] | np.ndarray,
+    K: list[float] | np.ndarray,
+    censored: list[bool] | np.ndarray,
+    n_boot: int = 1000,
+    min_points: int = 4,
+) -> dict[str, Any]:
+    """Growth-law comparison that uses only uncensored capacity values.
+
+    ``censored[i]`` is True when ``K[i]`` is not a real crossing (grid maximum reached, or no stable
+    point). Fewer than ``min_points`` usable points gives ``preferred = "insufficient_uncensored_data"``
+    so the caller records ``not_tested`` instead of a verdict biased by the grid cap.
+    """
+    x = np.asarray(N, dtype=np.float64)
+    y = np.asarray(K, dtype=np.float64)
+    c = np.asarray(censored, dtype=bool)
+    keep = ~c & np.isfinite(y)
+    out = compare_growth_models(x[keep], y[keep], n_boot=n_boot)
+    out["n_used"] = int(keep.sum())
+    out["n_censored"] = int((~keep).sum())
+    if int(keep.sum()) < int(min_points):
+        out["preferred"] = "insufficient_uncensored_data"
+    return out
+
+
+def decreasing_trend_test(
+    x: list[float] | np.ndarray,
+    fails: list[int] | np.ndarray,
+    trials: list[int] | np.ndarray,
+    alpha: float = 0.05,
+) -> dict[str, Any]:
+    """One-sided Cochran-Armitage test that the failure proportion decreases with ``x``.
+
+    Zero failures everywhere is the best possible outcome and counts as supported (``any_failures`` False);
+    a logit-slope fit cannot represent it.
+    """
+    xs = np.asarray(x, dtype=np.float64)
+    f = np.asarray(fails, dtype=np.float64)
+    n = np.asarray(trials, dtype=np.float64)
+    total_f, total_n = float(f.sum()), float(n.sum())
+    if total_n <= 0:
+        return {"any_failures": False, "z": float("nan"), "p_one_sided": float("nan"), "supported": False, "p_hat": float("nan")}
+    p_hat = total_f / total_n
+    if total_f == 0.0:
+        return {"any_failures": False, "z": float("nan"), "p_one_sided": float("nan"), "supported": True, "p_hat": 0.0}
+    xc = xs - float(np.sum(n * xs) / total_n)
+    var = p_hat * (1.0 - p_hat) * float(np.sum(n * xc**2))
+    if var <= 0.0:
+        return {"any_failures": True, "z": float("nan"), "p_one_sided": float("nan"), "supported": False, "p_hat": p_hat}
+    z = float(np.sum(xc * f) / np.sqrt(var))
+    p_one = float(0.5 * math.erfc(-z / math.sqrt(2.0)))
+    return {"any_failures": True, "z": z, "p_one_sided": p_one, "supported": bool(z < 0.0 and p_one < alpha), "p_hat": p_hat}
 
 
 def mcnemar_exact(b01: int, b10: int) -> float:

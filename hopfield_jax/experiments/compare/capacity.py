@@ -16,6 +16,8 @@ from hopfield_jax.core.metrics import (
     best_match,
     capacity_half,
     capacity_stab,
+    capacity_stab_ex,
+    fixed_point_flags,
     recalled,
     spurious_fraction,
     stability_fraction,
@@ -81,16 +83,20 @@ def stability_curve(cfg: dict[str, Any], mode: str, out_dir: Path, **kw: Any) ->
             for N in preset["N"]:
                 desc = _probe_desc(var, cfg, N)
                 ks = _k_grid_for_model(N, preset["K_grid_points"], desc, cfg, mode_cap=mode_cap)
-                k99_seeds, k50_seeds = [], []
+                k99_seeds, k50_seeds, st99 = [], [], []
+                n_eval_cap = int(preset.get("stab_trials", 200))
                 for s in seeds:
                     stab_vals = []
                     for K in ks:
                         key_p = make_key(s, N, K, 0)
                         pats = random_patterns(key_p, K, N)
                         model = build_from_variant(var, cfg, pats)
-                        flags = jax.vmap(model.is_fixed_point)(pats)
+                        # Check a random subset: the full check is O(K^2 N) for the exponential family.
+                        flags = fixed_point_flags(model, pats[: min(K, n_eval_cap)])
                         stab_vals.append(stability_fraction(flags))
-                    k99_seeds.append(capacity_stab(ks, stab_vals, level=0.99))
+                    v99, status99 = capacity_stab_ex(ks, stab_vals, level=0.99)
+                    k99_seeds.append(v99)
+                    st99.append(status99)
                     k50_seeds.append(capacity_stab(ks, stab_vals, level=0.5))
                 s99, s50 = summarize(k99_seeds), summarize(k50_seeds)
                 rows.append({
@@ -98,6 +104,8 @@ def stability_curve(cfg: dict[str, Any], mode: str, out_dir: Path, **kw: Any) ->
                     "N": N,
                     "K_stab_99": s99["mean"],
                     "K_stab_99_sem": s99["sem"],
+                    "K_stab_99_censored_seeds": int(sum(t == "censored_high" for t in st99)),
+                    "K_grid_max": int(ks[-1]),
                     "K_stab_50": s50["mean"],
                     "per_seed_99": k99_seeds,
                 })

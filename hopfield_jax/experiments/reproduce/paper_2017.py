@@ -13,15 +13,17 @@ import numpy as np
 from hopfield_jax.core.metrics import (
     all_fixed_fraction,
     basin_radius,
-    capacity_half,
-    capacity_stab,
+    capacity_half_ex,
+    capacity_stab_ex,
+    fixed_point_flags,
     exact_all_units,
     recalled,
     stability_fraction,
 )
 from hopfield_jax.core.patterns import flip_fraction, random_patterns, random_states
 from hopfield_jax.core.stats import (
-    compare_growth_models,
+    censor_aware_growth_fit,
+    decreasing_trend_test,
     paired_difference,
     summarize,
     wilson_interval,
@@ -43,11 +45,11 @@ def thm13_one_step(cfg: dict[str, Any], mode: str, out_dir: Path, **kw: Any) -> 
         rows = []
         seeds = list(p["seeds"])
         c_list = list(p["c_list"])
-        rho_slopes: dict[float, tuple[float, float]] = {}
+        rho_trends: dict[float, dict[str, Any]] = {}
 
         for rho in p["rho_list"]:
             a_rho = alpha_bound(float(rho))
-            n_vals_08, logit_fails_08 = [], []
+            n_vals_08, fails_08, trials_08 = [], [], []
             for N in p["N_list"]:
                 for c in c_list:
                     K = max(2, int(round(math.exp(float(c) * a_rho * float(N)))))
@@ -60,7 +62,9 @@ def thm13_one_step(cfg: dict[str, Any], mode: str, out_dir: Path, **kw: Any) -> 
                         res = m.recall(cues, make_key(s, N, K, 2))
                         per_seed_succ.append(float(jnp.mean(exact_all_units(res.state, pats[:n_q]))))
                     sm = summarize(per_seed_succ)
-                    p_fail = float(np.clip(1.0 - sm["mean"], 1e-6, 1.0 - 1e-6))
+                    n_q_cell = min(int(p["trials"]), K)
+                    fails_cell = int(sum(round((1.0 - x) * n_q_cell) for x in per_seed_succ))
+                    trials_cell = int(n_q_cell * len(per_seed_succ))
                     rows.append({
                         "rho": float(rho),
                         "N": int(N),
@@ -69,40 +73,45 @@ def thm13_one_step(cfg: dict[str, Any], mode: str, out_dir: Path, **kw: Any) -> 
                         "exact_one_step": sm["mean"],
                         "sem": sm["sem"],
                         "p_fail": 1.0 - sm["mean"],
+                        "fails": fails_cell,
+                        "trials": trials_cell,
                         "per_seed": per_seed_succ,
                     })
                     if abs(float(c) - 0.8) < 1e-9:
                         n_vals_08.append(float(N))
-                        logit_fails_08.append(float(math.log(p_fail / (1.0 - p_fail))))
+                        fails_08.append(fails_cell)
+                        trials_08.append(trials_cell)
             if len(n_vals_08) >= 3:
-                x = np.asarray(n_vals_08, dtype=np.float64)
-                y = np.asarray(logit_fails_08, dtype=np.float64)
-                slope, intercept = np.polyfit(x, y, 1)
-                rss = float(np.sum((y - (intercept + slope * x)) ** 2))
-                sxx = float(np.sum((x - np.mean(x)) ** 2))
-                se = float(math.sqrt((rss / max(1, len(x) - 2)) / max(sxx, 1e-12)))
-                rho_slopes[float(rho)] = (float(slope), float(slope + 1.96 * se))
+                # Exact failure counts with a one-sided trend test; zero failures everywhere counts as supported.
+                rho_trends[float(rho)] = decreasing_trend_test(n_vals_08, fails_08, trials_08)
 
         if mode == "quick":
             verdict = "not_tested"
             note = "quick mode smoke test; A1 requires full N_list and 5 seeds"
         else:
-            ok = bool(rho_slopes) and all(hi < 0.0 for _, hi in rho_slopes.values())
+            ok = bool(rho_trends) and all(t["supported"] for t in rho_trends.values())
+            informative = sum(1 for t in rho_trends.values() if t["any_failures"])
             verdict = "reproduced" if ok else "deviated"
-            note = ""
+            note = (
+                f"{informative}/{len(rho_trends)} rho values had at least one failure; "
+                "rho values without failures are supported but uninformative about the trend"
+            )
         claims = [
             ClaimRecord(
                 claim_id="2017_A1",
                 source="2017 Thm 1.3",
-                statement="Below alpha(rho), one parallel step failure logit decreases with N",
-                expected="slope CI upper bound < 0 for each rho at c=0.8",
-                measured=str({k: (round(v[0], 3), round(v[1], 3)) for k, v in rho_slopes.items()}),
-                tolerance="95% CI < 0",
+                statement="Below alpha(rho), the one-parallel-step failure rate decreases with N (or is zero)",
+                expected="no failures, or a significant decrease of failures with N, for each rho at c=0.8",
+                measured=str({
+                    k: ("no failures" if not v["any_failures"] else f"z={v['z']:.2f}, p={v['p_one_sided']:.3g}")
+                    for k, v in rho_trends.items()
+                }),
+                tolerance="one-sided Cochran-Armitage p < 0.05",
                 verdict=verdict,
                 note=note,
             )
         ]
-        save_result(out_dir / "data" / "thm13_one_step", {"rows": rows, "rho_slopes": rho_slopes})
+        save_result(out_dir / "data" / "thm13_one_step", {"rows": rows, "rho_trends": rho_trends})
     return ExperimentResult(id="thm13_one_step", tables={"thm13_one_step": rows}, claims=claims, runtime_s=timer.elapsed)
 
 
@@ -169,40 +178,58 @@ def capacity_rate(cfg: dict[str, Any], mode: str, out_dir: Path, **kw: Any) -> E
         n_q_cap = int(p["patterns_per_cell"])
         rows = []
         k99_means, krho_means = [], []
+        k99_cens, krho_cens = [], []
         for N in N_list:
             max_k = min(200_000, max(10, int(round(math.exp(0.5 * N)))))
             ks = [int(v) for v in np.unique(np.round(np.geomspace(2, max_k, int(p["K_grid_points"]))).astype(int))]
-            k99_s, krho_s = [], []
+            k99_s, krho_s, st99, strho = [], [], [], []
             for s in seeds:
                 stabs, succs = [], []
                 for K in ks:
                     pats = random_patterns(make_key(s, N, K, 30), K, N)
                     m = ExpDenseAM.fit(pats, {**cfg, "model": {**cfg["model"], "dynamics": "async", "beta": 1.0}})
                     n_eval = min(K, n_q_cap)
-                    nxt, _ = m.parallel_step(pats[:n_eval])
-                    stabs.append(stability_fraction(jnp.all(nxt == pats[:n_eval], axis=-1)))
+                    stabs.append(stability_fraction(fixed_point_flags(m, pats[:n_eval])))
                     cues = flip_fraction(make_key(s, N, K, 31), pats[:n_eval], rho)
                     res = m.recall(cues, make_key(s, N, K, 32))
                     succs.append(float(jnp.mean(exact_all_units(res.state, pats[:n_eval]))))
-                k99_s.append(capacity_stab(ks, stabs, level=0.99))
-                krho_s.append(capacity_half(ks, succs))
+                v99, a99 = capacity_stab_ex(ks, stabs, level=0.99)
+                vr, ar = capacity_half_ex(ks, succs)
+                k99_s.append(v99)
+                krho_s.append(vr)
+                st99.append(a99)
+                strho.append(ar)
             s99, srho = summarize(k99_s), summarize(krho_s)
+            c99 = any(t != "crossed" for t in st99)
+            cr = any(t != "crossed" for t in strho)
             k99_means.append(s99["mean"])
             krho_means.append(srho["mean"])
+            k99_cens.append(c99)
+            krho_cens.append(cr)
             rows.append({
                 "N": N,
                 "K_stab_99": s99["mean"],
                 "K_stab_99_sem": s99["sem"],
                 "K_rho": srho["mean"],
                 "K_rho_sem": srho["sem"],
+                "K_stab_99_censored": c99,
+                "K_rho_censored": cr,
+                "K_grid_max": int(ks[-1]),
                 "proven_alpha_0": alpha_bound(0.0),
                 "proven_alpha_rho": alpha_bound(rho),
             })
 
-        fit_stab = compare_growth_models(N_list, k99_means, n_boot=300 if mode == "quick" else 1000)
-        fit_rho = compare_growth_models(N_list, krho_means, n_boot=300 if mode == "quick" else 1000)
+        n_boot = 300 if mode == "quick" else 1000
+        fit_stab = censor_aware_growth_fit(N_list, k99_means, k99_cens, n_boot=n_boot)
+        fit_rho = censor_aware_growth_fit(N_list, krho_means, krho_cens, n_boot=n_boot)
         if mode == "quick":
             verdict, note = "not_tested", "quick mode smoke test"
+        elif fit_stab["preferred"] == "insufficient_uncensored_data":
+            verdict = "not_tested"
+            note = (
+                f"only {fit_stab['n_used']} uncensored N (>= 4 needed): K_stab99 reached the K grid maximum "
+                "for the others. Raise protocol K caps or shrink N_list; do not read this as a deviation."
+            )
         else:
             ok = (
                 fit_stab["delta_aic_power_minus_exp"] >= 4.0
@@ -216,7 +243,10 @@ def capacity_rate(cfg: dict[str, Any], mode: str, out_dir: Path, **kw: Any) -> E
                 source="2017 Thm 1.3",
                 statement="Capacity is exponential in N rather than polynomial (Delta AIC >= 4)",
                 expected="exponential preferred, alpha_hat CI > 0",
-                measured=f"stab: dAIC={fit_stab['delta_aic_power_minus_exp']:.2f}, alpha={fit_stab['alpha_hat']:.3f}",
+                measured=(
+                    f"stab: dAIC={fit_stab['delta_aic_power_minus_exp']:.2f}, alpha={fit_stab['alpha_hat']:.3f}, "
+                    f"n_used={fit_stab['n_used']}, n_censored={fit_stab['n_censored']}"
+                ),
                 tolerance="dAIC >= 4",
                 verdict=verdict,
                 note=note,

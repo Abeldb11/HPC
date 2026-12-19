@@ -299,6 +299,12 @@ class JKUHopfield:
         o = self.mixture(s_arr[None, :])[0]
         return jnp.all(sign_readout(o, s_arr) == s_arr)
 
+    def is_fixed_point_batch(self, S: jax.Array) -> jax.Array:
+        """Row-wise ``is_fixed_point`` with ONE host callback (``vmap`` would make one per row)."""
+        S2 = jnp.atleast_2d(jnp.asarray(S, dtype=self.xi.dtype))
+        o = self.mixture(S2)
+        return jnp.all(sign_readout(o, S2) == S2, axis=-1)
+
     def describe(self) -> dict[str, Any]:
         pkg = jku_package_info()
         return {

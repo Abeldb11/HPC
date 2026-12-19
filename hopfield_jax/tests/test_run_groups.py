@@ -1,4 +1,4 @@
-"""Variant-group resolution in the experiment runner (fix for the `--all` core-only comparison)."""
+"""Variant-group resolution in the experiment runner."""
 
 from __future__ import annotations
 

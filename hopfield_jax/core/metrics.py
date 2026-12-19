@@ -104,6 +104,49 @@ def capacity_stab(K_grid: jax.Array | np.ndarray, stab_frac: jax.Array | np.ndar
     return _crossing(k_arr, s_arr, level)
 
 
+def capacity_stab_ex(
+    K_grid: jax.Array | np.ndarray, stab_frac: jax.Array | np.ndarray, level: float = 0.99
+) -> tuple[float, str]:
+    """Like :func:`capacity_stab` but also says whether the value is a real crossing.
+
+    Status is ``"crossed"`` (a true capacity), ``"censored_high"`` (every grid point passed, so the value
+    is only a lower bound equal to the grid maximum) or ``"never_stable"`` (no grid point passed, value NaN).
+    Growth-law fits must use only ``"crossed"`` values.
+    """
+    k_arr = np.asarray(K_grid, dtype=np.float64)
+    s_arr = np.asarray(stab_frac, dtype=np.float64)
+    if np.all(s_arr < level):
+        return float("nan"), "never_stable"
+    if np.all(s_arr >= level):
+        return float(np.max(k_arr)), "censored_high"
+    v = _crossing(k_arr, s_arr, level)
+    return v, ("crossed" if np.isfinite(v) else "never_stable")
+
+
+def capacity_half_ex(K_grid: jax.Array | np.ndarray, success_frac: jax.Array | np.ndarray) -> tuple[float, str]:
+    """Like :func:`capacity_half` with the same ``crossed`` / ``censored_high`` / ``never_stable`` status."""
+    k_arr = np.asarray(K_grid, dtype=np.float64)
+    s_arr = np.asarray(success_frac, dtype=np.float64)
+    v = _crossing(k_arr, s_arr, 0.5)
+    if np.isfinite(v):
+        return v, "crossed"
+    if np.all(s_arr >= 0.5):
+        return float(np.max(k_arr)), "censored_high"
+    return float("nan"), "never_stable"
+
+
+def fixed_point_flags(model: object, patterns: jax.Array) -> jax.Array:
+    """Per-pattern fixed-point flags; uses ``model.is_fixed_point_batch`` when available.
+
+    The batch method exists for models whose per-pattern check is expensive (the official JKU layer makes
+    one host callback per pattern under ``vmap``) or can be done as one matrix product.
+    """
+    batch = getattr(model, "is_fixed_point_batch", None)
+    if batch is not None:
+        return batch(patterns)
+    return jax.vmap(model.is_fixed_point)(patterns)  # type: ignore[attr-defined]
+
+
 def capacity_half(K_grid: jax.Array | np.ndarray, success_frac: jax.Array | np.ndarray) -> float:
     """``K`` at which the retrieval success curve crosses 0.5."""
     return _crossing(np.asarray(K_grid), np.asarray(success_frac), 0.5)

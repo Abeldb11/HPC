@@ -12,8 +12,9 @@ import numpy as np
 from hopfield_jax.core.data import parity_dataset
 from hopfield_jax.core.metrics import (
     bit_error_fraction,
-    capacity_half,
-    capacity_stab,
+    capacity_half_ex,
+    capacity_stab_ex,
+    fixed_point_flags,
     exact_all_units,
     one_step_error,
     participation_ratio,
@@ -21,7 +22,7 @@ from hopfield_jax.core.metrics import (
 )
 from hopfield_jax.core.patterns import flip_fraction, random_patterns
 from hopfield_jax.core.stats import (
-    compare_growth_models,
+    censor_aware_growth_fit,
     paired_difference,
     summarize,
 )
@@ -106,6 +107,7 @@ def capacity_rate_fit(cfg: dict[str, Any], mode: str, out_dir: Path, **kw: Any) 
         for var in _exp_variants(cfg):
             vid = var["id"]
             k99_means = []
+            k99_cens = []
             valid_ns = []
             for N in N_list:
                 dummy = random_patterns(make_key(0, N, 2, 110), 2, N)
@@ -113,23 +115,31 @@ def capacity_rate_fit(cfg: dict[str, Any], mode: str, out_dir: Path, **kw: Any) 
                 if probe is None:
                     break
                 ks = _k_grid_for_model(N, int(ep["K_grid_points"]), probe.describe(), cfg, mode_cap=int(ep["K_cap"]))
-                k99_s, krho_s = [], []
+                k99_s, krho_s, st99, strho = [], [], [], []
                 for s in seeds:
                     stabs, succs = [], []
                     for K in ks:
                         pats = random_patterns(make_key(s, N, K, 111), K, N)
                         model = _try_build(var, cfg, pats)
                         n_eval = min(K, int(ep["queries"]))
-                        flags = jax.vmap(model.is_fixed_point)(pats[:n_eval])
+                        flags = fixed_point_flags(model, pats[:n_eval])
                         stabs.append(stability_fraction(flags))
                         cues = flip_fraction(make_key(s, N, K, 112), pats[:n_eval], 0.1)
                         res = model.recall(cues, make_key(s, N, K, 113))
                         succs.append(float(jnp.mean(exact_all_units(res.state, pats[:n_eval]))))
-                    k99_s.append(capacity_stab(ks, stabs, level=0.99))
-                    krho_s.append(capacity_half(ks, succs))
+                    v99, s99_status = capacity_stab_ex(ks, stabs, level=0.99)
+                    vr, sr_status = capacity_half_ex(ks, succs)
+                    k99_s.append(v99)
+                    krho_s.append(vr)
+                    st99.append(s99_status)
+                    strho.append(sr_status)
                 sm99, smr = summarize(k99_s), summarize(krho_s)
+                # A value is a real capacity only if every seed found a crossing inside the grid.
+                censored = any(t != "crossed" for t in st99)
+                sm99["censored"] = censored
                 k99_by_var.setdefault(vid, {})[N] = sm99
                 k99_means.append(sm99["mean"])
+                k99_cens.append(censored)
                 valid_ns.append(N)
                 rows.append({
                     "variant": vid,
@@ -138,13 +148,18 @@ def capacity_rate_fit(cfg: dict[str, Any], mode: str, out_dir: Path, **kw: Any) 
                     "K_stab_99_ci_lo": sm99["ci_lo"],
                     "K_stab_99_ci_hi": sm99["ci_hi"],
                     "K_rho_01": smr["mean"],
+                    "K_rho_01_censored": any(t != "crossed" for t in strho),
+                    "K_stab_99_censored": censored,
+                    "K_grid_max": int(ks[-1]),
                 })
             if len(valid_ns) >= 3:
-                cmp = compare_growth_models(valid_ns, k99_means, n_boot=200 if mode == "quick" else 1000)
+                cmp = censor_aware_growth_fit(valid_ns, k99_means, k99_cens, n_boot=200 if mode == "quick" else 1000)
                 fit_by_var[vid] = cmp
                 fit_rows.append({
                     "variant": vid,
                     "preferred": cmp["preferred"],
+                    "n_used": cmp["n_used"],
+                    "n_censored": cmp["n_censored"],
                     "delta_aic": cmp["delta_aic_power_minus_exp"],
                     "alpha_hat": cmp["alpha_hat"],
                     "p_hat": cmp["p_hat"],
@@ -155,6 +170,7 @@ def capacity_rate_fit(cfg: dict[str, Any], mode: str, out_dir: Path, **kw: Any) 
         k17 = k99_by_var.get("dam17_async", {}).get(n_max, {})
         k16_3 = k99_by_var.get("dam_n3", {}).get(n_max, {})
         b1_ok = bool(k17 and k16_3 and k17.get("mean", 0.0) > k16_3.get("mean", 0.0))
+        b1_inconclusive = bool(k16_3.get("censored", False))  # dam_n3 value is only a lower bound
         claims.append(
             ClaimRecord(
                 claim_id="CMP_B1",
@@ -163,8 +179,8 @@ def capacity_rate_fit(cfg: dict[str, Any], mode: str, out_dir: Path, **kw: Any) 
                 expected="K_stab99(dam17_async) > K_stab99(dam_n3)",
                 measured=f"dam17={k17.get('mean')}, dam_n3={k16_3.get('mean')} at N={n_max}",
                 tolerance="non-overlapping 95% CI in full",
-                verdict="not_tested" if mode == "quick" else ("reproduced" if b1_ok else "deviated"),
-                note="quick mode" if mode == "quick" else "",
+                verdict="not_tested" if (mode == "quick" or b1_inconclusive) else ("reproduced" if b1_ok else "deviated"),
+                note="quick mode" if mode == "quick" else ("dam_n3 capacity censored at the K grid maximum" if b1_inconclusive else ""),
             )
         )
         f_n3 = fit_by_var.get("dam_n3", {})
@@ -176,7 +192,12 @@ def capacity_rate_fit(cfg: dict[str, Any], mode: str, out_dir: Path, **kw: Any) 
                 expected="preferred != exponential",
                 measured=str(f_n3.get("preferred", "not_tested")),
                 tolerance="dAIC <= 4",
-                verdict="not_tested" if mode == "quick" else ("reproduced" if f_n3.get("preferred") != "exponential" else "deviated"),
+                verdict=(
+                    "not_tested"
+                    if (mode == "quick" or f_n3.get("preferred") in (None, "insufficient_uncensored_data", "insufficient_data"))
+                    else ("reproduced" if f_n3.get("preferred") != "exponential" else "deviated")
+                ),
+                note=f"n_used={f_n3.get('n_used')}, n_censored={f_n3.get('n_censored')}",
             )
         )
         f_jku = fit_by_var.get("jku_b1")
@@ -188,7 +209,11 @@ def capacity_rate_fit(cfg: dict[str, Any], mode: str, out_dir: Path, **kw: Any) 
                 expected="preferred == exponential",
                 measured=str(f_jku.get("preferred", "jku_not_installed")) if f_jku else "jku_not_installed",
                 tolerance="dAIC >= 4",
-                verdict="not_tested" if (mode == "quick" or not f_jku) else ("reproduced" if f_jku.get("preferred") == "exponential" else "deviated"),
+                verdict=(
+                    "not_tested"
+                    if (mode == "quick" or not f_jku or f_jku.get("preferred") in ("insufficient_uncensored_data", "insufficient_data"))
+                    else ("reproduced" if f_jku.get("preferred") == "exponential" else "deviated")
+                ),
             )
         )
         save_result(out_dir / "data" / "capacity_rate_fit", {"rows": rows, "fits": fit_rows})

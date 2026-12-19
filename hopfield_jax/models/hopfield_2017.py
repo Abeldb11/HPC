@@ -248,6 +248,12 @@ class ExpDenseAM:
         gaps = jax.vmap(lambda i: self.site_gap(s_arr, m, i))(jnp.arange(self.n_units))
         return jnp.all(s_arr * gaps >= 0.0)
 
+    def is_fixed_point_batch(self, S: jax.Array) -> jax.Array:
+        """Row-wise ``is_fixed_point`` as one chunked parallel step (a fixed point under async is fixed under parallel)."""
+        S2 = jnp.atleast_2d(jnp.asarray(S, dtype=self.xi.dtype))
+        nxt, _ = self.parallel_step(S2)
+        return jnp.all(nxt == S2, axis=-1)
+
     def recall(
         self,
         cues: jax.Array,

@@ -5,6 +5,12 @@ Conventions enforced by every model implementing AssociativeMemory:
 2. Ties (gap == 0) keep the current state (Decision D1).
 3. ``converged == True`` certifies an exact fixed point (discrete models) or
    ``max |dV/dt| < tol`` (continuous 1984 model).
+
+Optional class attributes read via ``getattr`` by comparison experiments:
+- ``family``: ``"pairwise" | "poly" | "exp"`` (used for config-driven K-grids).
+- ``jittable``: ``bool`` (default ``True``; if ``False``, timing harnesses call
+  ``recall`` eagerly instead of wrapping it in ``jax.jit``).
+- ``DEFAULT_TEST_CONFIG``: minimal ``dict`` passed to ``build_model`` by contract tests.
 """
 
 from __future__ import annotations
@@ -34,7 +40,7 @@ class RecallResult(NamedTuple):
 
 @runtime_checkable
 class AssociativeMemory(Protocol):
-    """Protocol implemented by Hopfield 1982, Hopfield 1984, and Krotov-Hopfield 2016."""
+    """Protocol implemented by Hopfield 1982, 1984, 2016, 2017, and JKU models."""
 
     name: str
 

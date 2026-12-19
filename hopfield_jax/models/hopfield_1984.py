@@ -88,6 +88,9 @@ class Hopfield1984:
     input_scale: float = 0.5
 
     name: ClassVar[str] = "hopfield_1984"
+    family: ClassVar[str] = "pairwise"
+    jittable: ClassVar[bool] = True
+    DEFAULT_TEST_CONFIG: ClassVar[dict[str, Any]] = {"model": {"name": "hopfield_1984", "lam": 20.0}}
 
     @property
     def n_units(self) -> int:
@@ -261,6 +264,7 @@ class Hopfield1984:
     def describe(self) -> dict[str, Any]:
         return {
             "name": self.name,
+            "family": self.family,
             "N": self.n_units,
             "gain": self.gain,
             "lam": float(self.lam),

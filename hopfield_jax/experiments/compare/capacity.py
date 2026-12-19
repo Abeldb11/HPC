@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -20,16 +21,51 @@ from hopfield_jax.core.metrics import (
     stability_fraction,
 )
 from hopfield_jax.core.patterns import flip_fraction, random_patterns, random_states
-from hopfield_jax.core.stats import fit_power_law, summarize
+from hopfield_jax.core.stats import compare_growth_models, fit_power_law, summarize
 from hopfield_jax.core.utils import Timer, make_key, save_result
 from hopfield_jax.experiments.run import ClaimRecord, ExperimentResult, plot_curve_with_ci
-from hopfield_jax.models import build_from_variant
+from hopfield_jax.models import build_from_variant, select_variants
 
 
-def _k_grid(N: int, n_points: int, variant_id: str) -> list[int]:
-    max_k = max(4, int(N * 0.4)) if variant_id in {"h82", "h84_lam5", "h84_lam20", "dam_n2"} else max(10, int(N * 2.5))
-    vals = np.unique(np.round(np.geomspace(2, max_k, n_points)).astype(int))
+def _k_grid_for_model(
+    N: int,
+    n_points: int,
+    model_desc: dict[str, Any],
+    cfg: dict[str, Any],
+    mode_cap: int | None = None,
+) -> list[int]:
+    """Build a geometric K-grid driven by ``protocol.k_grid`` and model family (E3)."""
+    kcfg = cfg.get("protocol", {}).get("k_grid", {})
+    family = str(model_desc.get("family", "pairwise"))
+    rule = kcfg.get(family, {})
+    k_min = int(rule.get("k_min", 2))
+    cap = int(rule.get("cap", 200_000))
+    if mode_cap is not None:
+        cap = min(cap, int(mode_cap))
+
+    if family == "pairwise":
+        per_n = float(rule.get("per_N", 0.4))
+        max_k = max(4, int(round(per_n * N)))
+    elif family == "poly":
+        n_ord = int(model_desc.get("n", 3))
+        c = float(rule.get("c", 4.0))
+        power = max(1, n_ord - 1) if rule.get("power_from_n", True) else 1
+        max_k = max(10, int(round(c * (N ** power))))
+    elif family == "exp":
+        alpha = float(rule.get("exp_alpha", 0.5))
+        max_k = max(10, int(round(math.exp(min(alpha * N, 20.0)))))
+    else:
+        max_k = max(10, int(round(2.5 * N)))
+
+    max_k = min(max_k, cap)
+    max_k = max(k_min + 1, max_k)
+    vals = np.unique(np.round(np.geomspace(k_min, max_k, int(n_points))).astype(int))
     return [int(v) for v in vals]
+
+
+def _probe_desc(var: dict[str, Any], cfg: dict[str, Any], N: int) -> dict[str, Any]:
+    dummy = random_patterns(make_key(0, N, 2, 999), 2, N)
+    return build_from_variant(var, cfg, dummy).describe()
 
 
 def stability_curve(cfg: dict[str, Any], mode: str, out_dir: Path, **kw: Any) -> ExperimentResult:
@@ -38,11 +74,13 @@ def stability_curve(cfg: dict[str, Any], mode: str, out_dir: Path, **kw: Any) ->
         proto = cfg["protocol"]
         preset = proto["capacity"][mode]
         seeds = proto["seeds"][:2] if mode == "quick" else proto["seeds"]
+        mode_cap = preset.get("K_cap")
         rows = []
-        for var in cfg["models"]:
+        for var in select_variants(cfg):
             vid = var["id"]
             for N in preset["N"]:
-                ks = _k_grid(N, preset["K_grid_points"], vid)
+                desc = _probe_desc(var, cfg, N)
+                ks = _k_grid_for_model(N, preset["K_grid_points"], desc, cfg, mode_cap=mode_cap)
                 k99_seeds, k50_seeds = [], []
                 for s in seeds:
                     stab_vals = []
@@ -55,7 +93,14 @@ def stability_curve(cfg: dict[str, Any], mode: str, out_dir: Path, **kw: Any) ->
                     k99_seeds.append(capacity_stab(ks, stab_vals, level=0.99))
                     k50_seeds.append(capacity_stab(ks, stab_vals, level=0.5))
                 s99, s50 = summarize(k99_seeds), summarize(k50_seeds)
-                rows.append({"variant": vid, "N": N, "K_stab_99": s99["mean"], "K_stab_50": s50["mean"]})
+                rows.append({
+                    "variant": vid,
+                    "N": N,
+                    "K_stab_99": s99["mean"],
+                    "K_stab_99_sem": s99["sem"],
+                    "K_stab_50": s50["mean"],
+                    "per_seed_99": k99_seeds,
+                })
         save_result(out_dir / "data" / "stability_curve", {"rows": rows})
     return ExperimentResult(id="stability_curve", tables={"stability": rows}, runtime_s=timer.elapsed)
 
@@ -67,12 +112,14 @@ def random_start_curve(cfg: dict[str, Any], mode: str, out_dir: Path, **kw: Any)
         proto = cfg["protocol"]
         preset = proto["capacity"][mode]
         seeds = proto["seeds"][:2] if mode == "quick" else proto["seeds"]
+        mode_cap = preset.get("K_cap")
         rows = []
         dam2_states, h82_states = None, None
-        for var in cfg["models"]:
+        for var in select_variants(cfg):
             vid = var["id"]
             for N in preset["N"]:
-                ks = _k_grid(N, preset["K_grid_points"], vid)
+                desc = _probe_desc(var, cfg, N)
+                ks = _k_grid_for_model(N, preset["K_grid_points"], desc, cfg, mode_cap=mode_cap)
                 khalf_seeds = []
                 for s in seeds:
                     succ_vals = []
@@ -90,7 +137,7 @@ def random_start_curve(cfg: dict[str, Any], mode: str, out_dir: Path, **kw: Any)
                                 dam2_states = np.asarray(res.state)
                     khalf_seeds.append(capacity_half(ks, succ_vals))
                 sm = summarize(khalf_seeds)
-                rows.append({"variant": vid, "N": N, "K_half": sm["mean"], "sem": sm["sem"]})
+                rows.append({"variant": vid, "N": N, "K_half": sm["mean"], "sem": sm["sem"], "per_seed": khalf_seeds})
 
         if h82_states is not None and dam2_states is not None:
             exact = bool(np.array_equal(h82_states, dam2_states))
@@ -114,18 +161,31 @@ def corrupted_start_curve(cfg: dict[str, Any], mode: str, out_dir: Path, **kw: A
     with timer:
         proto = cfg["protocol"]
         preset = proto["capacity"][mode]
-        N = preset["N"][0]
-        K = max(4, int(0.1 * N))
+        seeds = proto["seeds"][:2] if mode == "quick" else proto["seeds"]
         thresh = float(proto["success"]["threshold"])
         rows = []
-        for var in cfg["models"]:
-            pats = random_patterns(make_key(0, N, K, 0), K, N)
-            model = build_from_variant(var, cfg, pats)
-            for corr in proto["corruption"]:
-                cues = flip_fraction(make_key(0, N, K, int(corr * 100), 1), pats, corr)
-                res = model.recall(cues, make_key(0, N, K, 0, 2))
-                rec = recalled(res.state, pats, jnp.arange(K), thresh=thresh)
-                rows.append({"variant": var["id"], "N": N, "K": K, "corruption": corr, "retrieval": float(jnp.mean(rec))})
+        for N in preset["N"]:
+            K = max(4, int(0.1 * N))
+            for var in select_variants(cfg):
+                for corr in proto["corruption"]:
+                    per_seed = []
+                    for s in seeds:
+                        pats = random_patterns(make_key(s, N, K, 0), K, N)
+                        model = build_from_variant(var, cfg, pats)
+                        cues = flip_fraction(make_key(s, N, K, int(corr * 100), 1), pats, corr)
+                        res = model.recall(cues, make_key(s, N, K, 0, 2))
+                        rec = recalled(res.state, pats, jnp.arange(K), thresh=thresh)
+                        per_seed.append(float(jnp.mean(rec)))
+                    sm = summarize(per_seed)
+                    rows.append({
+                        "variant": var["id"],
+                        "N": N,
+                        "K": K,
+                        "corruption": corr,
+                        "retrieval": sm["mean"],
+                        "sem": sm["sem"],
+                        "per_seed": per_seed,
+                    })
         save_result(out_dir / "data" / "corrupted_start_curve", {"rows": rows})
     return ExperimentResult(id="corrupted_start_curve", tables={"corrupted_retrieval": rows}, runtime_s=timer.elapsed)
 
@@ -141,7 +201,17 @@ def scaling_fit(cfg: dict[str, Any], mode: str, out_dir: Path, **kw: Any) -> Exp
     fit_rows = []
     for vid, (ns, ks) in by_var.items():
         c, p, se, r2 = fit_power_law(ns, ks)
-        fit_rows.append({"variant": vid, "c": c, "exponent_p": p, "p_stderr": se, "r2": r2})
+        cmp = compare_growth_models(ns, ks, n_boot=200 if mode == "quick" else 1000)
+        fit_rows.append({
+            "variant": vid,
+            "c": c,
+            "exponent_p": p,
+            "p_stderr": se,
+            "r2": r2,
+            "alpha_hat": cmp["alpha_hat"],
+            "delta_aic": cmp["delta_aic_power_minus_exp"],
+            "preferred": cmp["preferred"],
+        })
     save_result(out_dir / "data" / "scaling_fit", {"rows": fit_rows})
     return ExperimentResult(id="scaling_fit", tables={"power_law_fit": fit_rows}, runtime_s=res.runtime_s)
 
@@ -151,21 +221,33 @@ def outcome_census(cfg: dict[str, Any], mode: str, out_dir: Path, **kw: Any) -> 
     with timer:
         proto = cfg["protocol"]
         preset = proto["capacity"][mode]
-        N = preset["N"][0]
-        K = max(4, int(0.12 * N))
+        seeds = proto["seeds"][:2] if mode == "quick" else proto["seeds"]
         thresh = float(proto["success"]["threshold"])
-        pats = random_patterns(make_key(0, N, K, 0), K, N)
-        starts = random_states(make_key(0, N, K, 0, 1), preset["starts"], N)
         rows = []
-        for var in cfg["models"]:
-            model = build_from_variant(var, cfg, pats)
-            res = model.recall(starts, make_key(0, N, K, 0, 2))
-            _, signed, abs_ov = best_match(res.state, pats)
-            mem = float(jnp.mean(signed >= thresh))
-            comp = float(jnp.mean(signed <= -thresh))
-            spur = spurious_fraction(res.state, pats, res.converged, thresh=thresh)
-            conv = float(jnp.mean(res.converged))
-            rows.append({"variant": var["id"], "memory": mem, "complement": comp, "spurious": spur, "converged": conv})
+        for N in preset["N"]:
+            K = max(4, int(0.12 * N))
+            for var in select_variants(cfg):
+                mems, comps, spurs, convs = [], [], [], []
+                for s in seeds:
+                    pats = random_patterns(make_key(s, N, K, 0), K, N)
+                    starts = random_states(make_key(s, N, K, 0, 1), preset["starts"], N)
+                    model = build_from_variant(var, cfg, pats)
+                    res = model.recall(starts, make_key(s, N, K, 0, 2))
+                    _, signed, _ = best_match(res.state, pats)
+                    mems.append(float(jnp.mean(signed >= thresh)))
+                    comps.append(float(jnp.mean(signed <= -thresh)))
+                    spurs.append(spurious_fraction(res.state, pats, res.converged, thresh=thresh))
+                    convs.append(float(jnp.mean(res.converged)))
+                rows.append({
+                    "variant": var["id"],
+                    "N": N,
+                    "K": K,
+                    "memory": summarize(mems)["mean"],
+                    "complement": summarize(comps)["mean"],
+                    "spurious": summarize(spurs)["mean"],
+                    "converged": summarize(convs)["mean"],
+                    "per_seed_memory": mems,
+                })
         save_result(out_dir / "data" / "outcome_census", {"rows": rows})
     return ExperimentResult(id="outcome_census", tables={"census": rows}, runtime_s=timer.elapsed)
 
@@ -175,30 +257,47 @@ def basin_curves(cfg: dict[str, Any], mode: str, out_dir: Path, **kw: Any) -> Ex
     with timer:
         proto = cfg["protocol"]
         preset = proto["capacity"][mode]
-        N = preset["N"][0]
-        K = max(4, int(0.08 * N))
+        seeds = proto["seeds"][:2] if mode == "quick" else proto["seeds"]
         dists = np.linspace(0.0, 0.45, 7 if mode == "quick" else 10)
         thresh = float(proto["success"]["threshold"])
-        pats = random_patterns(make_key(0, N, K, 0), K, N)
         rows = []
-        series = {}
-        for var in cfg["models"]:
-            model = build_from_variant(var, cfg, pats)
-            succ = []
-            for d in dists:
-                cues = flip_fraction(make_key(0, N, K, int(d * 1000), 1), pats, float(d))
-                res = model.recall(cues, make_key(0, N, K, 0, 2))
-                succ.append(float(jnp.mean(recalled(res.state, pats, jnp.arange(K), thresh=thresh))))
-            r50 = basin_radius(dists, succ, level=0.5)
-            rows.append({"variant": var["id"], "N": N, "K": K, "basin_r50": r50})
-            s_arr = np.array(succ)
-            series[var["id"]] = (s_arr, s_arr, s_arr)
-        fig = plot_curve_with_ci(
-            dists, series, xlabel="Corruption fraction", ylabel="Retrieval rate",
-            title=f"Basin curves (N={N}, K={K})", out_path=out_dir / "figures" / "basin_curves.png"
-        )
+        figures: list[str] = []
+        for N in preset["N"]:
+            K = max(4, int(0.08 * N))
+            series = {}
+            for var in select_variants(cfg):
+                r50_seeds = []
+                curves_seeds = []
+                for s in seeds:
+                    pats = random_patterns(make_key(s, N, K, 0), K, N)
+                    model = build_from_variant(var, cfg, pats)
+                    succ = []
+                    for d in dists:
+                        cues = flip_fraction(make_key(s, N, K, int(d * 1000), 1), pats, float(d))
+                        res = model.recall(cues, make_key(s, N, K, 0, 2))
+                        succ.append(float(jnp.mean(recalled(res.state, pats, jnp.arange(K), thresh=thresh))))
+                    r50_seeds.append(basin_radius(dists, succ, level=0.5))
+                    curves_seeds.append(succ)
+                sm = summarize(r50_seeds)
+                rows.append({
+                    "variant": var["id"],
+                    "N": N,
+                    "K": K,
+                    "basin_r50": sm["mean"],
+                    "sem": sm["sem"],
+                    "per_seed": r50_seeds,
+                })
+                arr = np.asarray(curves_seeds, dtype=np.float64)
+                mean_c = np.mean(arr, axis=0)
+                sem_c = np.std(arr, axis=0, ddof=1) / np.sqrt(arr.shape[0]) if arr.shape[0] > 1 else np.zeros_like(mean_c)
+                series[var["id"]] = (mean_c, np.clip(mean_c - 1.96 * sem_c, 0.0, 1.0), np.clip(mean_c + 1.96 * sem_c, 0.0, 1.0))
+            fig = plot_curve_with_ci(
+                dists, series, xlabel="Corruption fraction", ylabel="Retrieval rate",
+                title=f"Basin curves (N={N}, K={K})", out_path=out_dir / "figures" / f"basin_curves_N{N}.png"
+            )
+            figures.append(fig)
         save_result(out_dir / "data" / "basin_curves", {"rows": rows})
-    return ExperimentResult(id="basin_curves", tables={"basin_r50": rows}, figures=[fig], runtime_s=timer.elapsed)
+    return ExperimentResult(id="basin_curves", tables={"basin_r50": rows}, figures=figures, runtime_s=timer.elapsed)
 
 
 def damage_robustness(cfg: dict[str, Any], mode: str, out_dir: Path, **kw: Any) -> ExperimentResult:
@@ -206,27 +305,38 @@ def damage_robustness(cfg: dict[str, Any], mode: str, out_dir: Path, **kw: Any) 
     with timer:
         proto = cfg["protocol"]
         preset = proto["capacity"][mode]
-        N = preset["N"][0]
-        K = max(4, int(0.08 * N))
+        seeds = proto["seeds"][:2] if mode == "quick" else proto["seeds"]
         fracs = [0.0, 0.2, 0.4, 0.6]
-        pats = random_patterns(make_key(0, N, K, 0), K, N)
-        cues = flip_fraction(make_key(0, N, K, 10, 1), pats, 0.1)
         rows = []
-        for var in cfg["models"]:
-            base_model = build_from_variant(var, cfg, pats)
-            for frac in fracs:
-                k_d = make_key(0, N, K, int(frac * 100), 9)
-                if hasattr(base_model, "T"):
-                    mask = jax.random.bernoulli(k_d, 1.0 - frac, shape=base_model.T.shape)
-                    sym = jnp.triu(mask, 1)
-                    sym = sym | sym.T
-                    damaged = replace(base_model, T=jnp.where(sym, base_model.T, 0.0))
-                else:
-                    mask = jax.random.bernoulli(k_d, 1.0 - frac, shape=base_model.xi.shape)
-                    damaged = replace(base_model, xi=jnp.where(mask, base_model.xi, 0.0))
-                res = damaged.recall(cues, make_key(0, N, K, 0, 2))
-                rec = float(jnp.mean(recalled(res.state, pats, jnp.arange(K))))
-                rows.append({"variant": var["id"], "damage_frac": frac, "retrieval": rec})
+        for N in preset["N"]:
+            K = max(4, int(0.08 * N))
+            for var in select_variants(cfg):
+                for frac in fracs:
+                    per_seed = []
+                    for s in seeds:
+                        pats = random_patterns(make_key(s, N, K, 0), K, N)
+                        cues = flip_fraction(make_key(s, N, K, 10, 1), pats, 0.1)
+                        base_model = build_from_variant(var, cfg, pats)
+                        k_d = make_key(s, N, K, int(frac * 100), 9)
+                        if hasattr(base_model, "T"):
+                            mask = jax.random.bernoulli(k_d, 1.0 - frac, shape=base_model.T.shape)
+                            sym = jnp.triu(mask, 1)
+                            sym = sym | sym.T
+                            damaged = replace(base_model, T=jnp.where(sym, base_model.T, 0.0))
+                        else:
+                            mask = jax.random.bernoulli(k_d, 1.0 - frac, shape=base_model.xi.shape)
+                            damaged = replace(base_model, xi=jnp.where(mask, base_model.xi, 0.0))
+                        res = damaged.recall(cues, make_key(s, N, K, 0, 2))
+                        per_seed.append(float(jnp.mean(recalled(res.state, pats, jnp.arange(K)))))
+                    sm = summarize(per_seed)
+                    rows.append({
+                        "variant": var["id"],
+                        "N": N,
+                        "damage_frac": frac,
+                        "retrieval": sm["mean"],
+                        "sem": sm["sem"],
+                        "per_seed": per_seed,
+                    })
         save_result(out_dir / "data" / "damage_robustness", {"rows": rows})
     return ExperimentResult(id="damage_robustness", tables={"damage": rows}, runtime_s=timer.elapsed)
 

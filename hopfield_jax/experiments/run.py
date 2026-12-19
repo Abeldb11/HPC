@@ -125,17 +125,21 @@ def plot_heatmap(
 
 
 def _load_registry() -> dict[str, dict[str, Callable[..., ExperimentResult]]]:
-    from hopfield_jax.experiments.compare import capacity, images, resources, xor
-    from hopfield_jax.experiments.reproduce import paper_1982, paper_1984, paper_2016
+    from hopfield_jax.experiments.compare import capacity, exponential, images, jku_classifier, resources, robustness, xor
+    from hopfield_jax.experiments.reproduce import paper_1982, paper_1984, paper_2016, paper_2017
 
     return {
         "paper_1982": paper_1982.EXPERIMENTS,
         "paper_1984": paper_1984.EXPERIMENTS,
         "paper_2016": paper_2016.EXPERIMENTS,
+        "paper_2017": paper_2017.EXPERIMENTS,
         "capacity": capacity.EXPERIMENTS,
+        "exponential": exponential.EXPERIMENTS,
         "xor": xor.EXPERIMENTS,
         "images": images.EXPERIMENTS,
         "resources": resources.EXPERIMENTS,
+        "jku_classifier": jku_classifier.EXPERIMENTS,
+        "robustness": robustness.EXPERIMENTS,
     }
 
 
@@ -175,7 +179,18 @@ def build_report(out_dir: Path) -> Path:
             tables_md.append(f"### {data.get('id', sf.stem)} — {tname}\n\n{tabulate_md(rows)}")
         figures.extend(data.get("figures", []))
 
+    any_synthetic = any(
+        isinstance(r, dict) and r.get("synthetic") is True
+        for sf in summary_files
+        for rows in json.loads(sf.read_text(encoding="utf-8")).get("tables", {}).values()
+        for r in rows
+    )
     sections = ["# hopfield_jax Experiment Report\n"]
+    if any_synthetic:
+        sections.append(
+            "> **WARNING — SYNTHETIC DATA:** One or more tables below were generated "
+            "using `synthetic_digits` fallback rather than prepared real datasets."
+        )
     sections.append("## 1. Paper Claims & Verdicts\n\n" + tabulate_md(claims_rows))
     if deviations:
         sections.append("## 2. Logged Deviations\n\n" + tabulate_md(deviations))
@@ -184,6 +199,32 @@ def build_report(out_dir: Path) -> Path:
     if figures:
         fig_lines = "\n".join(f"- `{p}`" for p in figures)
         sections.append(f"## 4. Figures\n\n{fig_lines}")
+
+    # Verify JKU commit pin if official hflayers backend was used in any summary
+    for sf in summary_files:
+        raw = json.loads(sf.read_text(encoding="utf-8"))
+        for rows in raw.get("tables", {}).values():
+            for r in rows:
+                if isinstance(r, dict) and r.get("backend") == "hflayers" and r.get("commit_matches_pin") is False:
+                    raise RuntimeError(
+                        f"JKU commit pin mismatch in {sf}: installed commit does not match pinned commit."
+                    )
+
+    try:
+        import jax
+        from hopfield_jax.models.hopfield_jku import jku_package_info
+
+        pkg = jku_package_info()
+        env_md = (
+            f"## 0. Environment & Provenance\n\n"
+            f"- **JAX:** `{jax.__version__}` (`{jax.devices()[0]}`)\n"
+            f"- **PyTorch:** `{pkg.get('torch_version')}`\n"
+            f"- **hopfield-layers:** `{pkg.get('hflayers_version')}` "
+            f"(commit `{pkg.get('upstream_commit')}`, pin_match=`{pkg.get('commit_matches_pin')}`)"
+        )
+        sections.insert(1, env_md)
+    except Exception:
+        pass
 
     report_path = out_dir / "REPORT.md"
     report_path.write_text("\n\n".join(sections) + "\n", encoding="utf-8")
@@ -229,7 +270,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     targets = (
-        ["paper_1982", "paper_2016", "paper_1984", "capacity", "xor", "images", "resources"]
+        ["paper_1982", "paper_2016", "paper_1984", "paper_2017", "capacity", "exponential", "xor", "images", "resources", "jku_classifier", "robustness"]
         if args.all
         else ([args.target] if args.target else [])
     )

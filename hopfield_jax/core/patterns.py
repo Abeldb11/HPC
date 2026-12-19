@@ -127,3 +127,39 @@ def from_01(x: jax.Array) -> jax.Array:
     """Convert {0, 1} array to +/-1."""
     x_arr = jnp.asarray(x)
     return (2.0 * x_arr - 1.0).astype(x_arr.dtype)
+
+
+def occlude_square(
+    key: jax.Array,
+    patterns: jax.Array,
+    side: int,
+    shape: tuple[int, int] = (28, 28),
+    fill: float = -1.0,
+) -> tuple[jax.Array, jax.Array]:
+    """Hide a random ``side x side`` square block per image, returning ``(cues, known_mask)``."""
+    x = jnp.asarray(patterns)
+    squeeze = x.ndim == 1
+    x2 = jnp.atleast_2d(x)
+    B, N = x2.shape
+    H, W = int(shape[0]), int(shape[1])
+    if H * W != N:
+        raise ValueError(f"shape {shape} (product {H * W}) does not match pattern width {N}")
+    s = int(side)
+    if not (0 <= s <= min(H, W)):
+        raise ValueError(f"side must be in [0, {min(H, W)}], got {s}")
+    if s == 0:
+        mask = jnp.ones((B, N), dtype=jnp.bool_)
+        return (x2[0], mask[0]) if squeeze else (x2, mask)
+
+    k_r, k_c = jax.random.split(key)
+    r0 = jax.random.randint(k_r, (B,), 0, H - s + 1)
+    c0 = jax.random.randint(k_c, (B,), 0, W - s + 1)
+    rows = jnp.arange(H)[None, :, None]
+    cols = jnp.arange(W)[None, None, :]
+    in_r = (rows >= r0[:, None, None]) & (rows < (r0 + s)[:, None, None])
+    in_c = (cols >= c0[:, None, None]) & (cols < (c0 + s)[:, None, None])
+    known = ~(in_r & in_c).reshape(B, N)
+    cues = jnp.where(known, x2, jnp.asarray(fill, dtype=x2.dtype))
+    if squeeze:
+        return cues[0], known[0]
+    return cues, known

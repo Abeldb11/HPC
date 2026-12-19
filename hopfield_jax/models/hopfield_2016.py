@@ -54,6 +54,9 @@ class DenseAM:
     default_max_sweeps: int = 100
 
     name: ClassVar[str] = "hopfield_2016"
+    family: ClassVar[str] = "poly"
+    jittable: ClassVar[bool] = True
+    DEFAULT_TEST_CONFIG: ClassVar[dict[str, Any]] = {"model": {"name": "hopfield_2016", "n": 3, "energy": "power"}}
 
     @property
     def n_units(self) -> int:
@@ -159,6 +162,7 @@ class DenseAM:
     def describe(self) -> dict[str, Any]:
         return {
             "name": self.name,
+            "family": "pairwise" if self.n == 2 and self.energy_kind == "power" else self.family,
             "N": self.n_units,
             "K": self.n_memories,
             "n": self.n,

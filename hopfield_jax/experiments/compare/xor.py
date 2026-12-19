@@ -11,7 +11,7 @@ import numpy as np
 
 from hopfield_jax.core.utils import Timer, make_key, save_result
 from hopfield_jax.experiments.run import ClaimRecord, ExperimentResult
-from hopfield_jax.models import build_from_variant
+from hopfield_jax.models import build_from_variant, select_variants
 from hopfield_jax.models.hopfield_2016 import (
     DenseAM,
     classify_feedforward,
@@ -32,7 +32,7 @@ def xor_table(cfg: dict[str, Any], mode: str, out_dir: Path, **kw: Any) -> Exper
         cues_all = jnp.concatenate([jnp.broadcast_to(inputs[None, :, :], (repeats, 4, 2)), z0_all], axis=2)
         recall_keys = jnp.stack([make_key(0, r, 8) for r in range(repeats)])
         rows = []
-        for var in cfg["models"]:
+        for var in select_variants(cfg):
             model = build_from_variant(var, cfg, mems)
             @jax.jit
             def _run_all(c_batch, k_batch):

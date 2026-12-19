@@ -1,4 +1,4 @@
-"""Model registry and variant builders for hopfield_jax."""
+"""Model registry, default test configs, and variant builders for hopfield_jax."""
 
 from __future__ import annotations
 
@@ -13,17 +13,49 @@ from hopfield_jax.core.utils import deep_merge, load_config
 from hopfield_jax.models.hopfield_1982 import Hopfield1982
 from hopfield_jax.models.hopfield_1984 import Hopfield1984
 from hopfield_jax.models.hopfield_2016 import DenseAM
+from hopfield_jax.models.hopfield_2017 import ExpDenseAM
+from hopfield_jax.models.hopfield_jku import JKUHopfield
 
 REGISTRY: dict[str, type[AssociativeMemory]] = {
     "hopfield_1982": Hopfield1982,
     "hopfield_1984": Hopfield1984,
     "hopfield_2016": DenseAM,
+    "hopfield_2017": ExpDenseAM,
+    "hopfield_jku": JKUHopfield,
 }
 
 
 def list_models() -> list[str]:
     """Return all registered model names."""
     return list(REGISTRY.keys())
+
+
+def default_test_config(name: str) -> dict[str, Any]:
+    """Return the minimal test config exported by a registered model class."""
+    if name not in REGISTRY:
+        raise ValueError(f"Unknown model name {name!r}; expected one of {list_models()}")
+    cls = REGISTRY[name]
+    cfg = getattr(cls, "DEFAULT_TEST_CONFIG", None)
+    if cfg is None:
+        return {"model": {"name": name}}
+    return deep_merge({}, cfg)
+
+
+def select_variants(cfg: dict[str, Any]) -> list[dict[str, Any]]:
+    """Return the variant list filtered by ``protocol.group`` if ``groups`` is defined."""
+    models = list(cfg.get("models", []))
+    groups = cfg.get("groups")
+    group_name = cfg.get("protocol", {}).get("group")
+    if not groups or not group_name:
+        return models
+    if group_name not in groups:
+        raise KeyError(f"Unknown variant group {group_name!r}; available: {list(groups)}")
+    wanted = list(groups[group_name])
+    by_id = {m["id"]: m for m in models}
+    missing = [vid for vid in wanted if vid not in by_id]
+    if missing:
+        raise KeyError(f"Group {group_name!r} references unknown variant ids: {missing}")
+    return [by_id[vid] for vid in wanted]
 
 
 def build_model(cfg: dict[str, Any], patterns: jax.Array) -> AssociativeMemory:
@@ -58,10 +90,14 @@ def build_from_variant(
 
 __all__ = [
     "DenseAM",
+    "ExpDenseAM",
     "Hopfield1982",
     "Hopfield1984",
+    "JKUHopfield",
     "REGISTRY",
     "build_from_variant",
     "build_model",
+    "default_test_config",
     "list_models",
+    "select_variants",
 ]

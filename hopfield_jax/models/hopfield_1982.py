@@ -44,6 +44,9 @@ class Hopfield1982:
     default_max_sweeps: int = 50
 
     name: ClassVar[str] = "hopfield_1982"
+    family: ClassVar[str] = "pairwise"
+    jittable: ClassVar[bool] = True
+    DEFAULT_TEST_CONFIG: ClassVar[dict[str, Any]] = {"model": {"name": "hopfield_1982"}}
 
     @property
     def n_units(self) -> int:
@@ -162,6 +165,7 @@ class Hopfield1982:
     def describe(self) -> dict[str, Any]:
         return {
             "name": self.name,
+            "family": self.family,
             "N": self.n_units,
             "coding": self.coding,
             "weight_norm": self.weight_norm,

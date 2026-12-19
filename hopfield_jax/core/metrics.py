@@ -154,3 +154,56 @@ def participation_ratio(weights: jax.Array) -> float:
 def cost_to_solution(steps: jax.Array, cost_per_update: float, N: int) -> jax.Array:
     """Multiply-accumulates ``steps * N * cost_per_update`` in float64 (D11)."""
     return jnp.asarray(steps, dtype=jnp.float64) * float(N) * float(cost_per_update)
+
+
+def exact_all_units(out: jax.Array, targets: jax.Array) -> jax.Array:
+    """Return ``(B,)`` bool mask where all ``N`` units match ``targets`` exactly (no complement)."""
+    S2 = jnp.atleast_2d(jnp.asarray(out))
+    T2 = jnp.atleast_2d(jnp.asarray(targets))
+    return jnp.all(S2 == T2, axis=-1)
+
+
+def all_fixed_fraction(flags: jax.Array) -> float:
+    """Return 1.0 if every pattern in a draw is a fixed point, else 0.0 (or mean over draws)."""
+    arr = jnp.asarray(flags, dtype=jnp.bool_)
+    if arr.ndim == 1:
+        return float(jnp.all(arr))
+    return float(jnp.mean(jnp.all(arr, axis=-1)))
+
+
+def log_capacity_rate(
+    N_list: jax.Array | np.ndarray | list[float],
+    K_star: jax.Array | np.ndarray | list[float],
+) -> float:
+    """Slope ``alpha_hat`` of ``ln K*`` against ``N`` (returns ``nan`` if < 2 valid points)."""
+    x = np.asarray(N_list, dtype=np.float64)
+    y = np.asarray(K_star, dtype=np.float64)
+    mask = np.isfinite(x) & np.isfinite(y) & (y > 0.0)
+    if int(np.sum(mask)) < 2:
+        return float("nan")
+    slope, _ = np.polyfit(x[mask], np.log(y[mask]), 1)
+    return float(slope)
+
+
+def separation_stats(patterns: jax.Array) -> dict[str, float]:
+    """Summary statistics (min, median, mean) of Ramsauer separation ``Delta_i``."""
+    X = jnp.asarray(patterns, dtype=jnp.float64)
+    K = X.shape[0]
+    if K <= 1:
+        return {"min": float("inf"), "median": float("inf"), "mean": float("inf")}
+    gram = X @ X.T
+    self_dots = jnp.diag(gram)
+    masked = gram.at[jnp.diag_indices(K)].set(-jnp.inf)
+    deltas = np.asarray(self_dots - jnp.max(masked, axis=-1), dtype=np.float64)
+    return {
+        "min": float(np.min(deltas)),
+        "median": float(np.median(deltas)),
+        "mean": float(np.mean(deltas)),
+    }
+
+
+def one_step_error(out_continuous: jax.Array, targets: jax.Array) -> jax.Array:
+    """Per-sample Euclidean error ``||o - target||_2`` for Ramsauer Theorem 5 bound checks."""
+    O2 = jnp.atleast_2d(jnp.asarray(out_continuous, dtype=jnp.float64))
+    T2 = jnp.atleast_2d(jnp.asarray(targets, dtype=jnp.float64))
+    return jnp.linalg.norm(O2 - T2, axis=-1)

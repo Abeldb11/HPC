@@ -7,7 +7,7 @@ import pytest
 from hopfield_jax.core.data import synthetic_digits
 from hopfield_jax.core.patterns import random_patterns
 from hopfield_jax.core.utils import make_key, set_x64
-from hopfield_jax.models import build_model, list_models
+from hopfield_jax.models import build_model, default_test_config, list_models
 
 
 def pytest_configure(config: pytest.Config) -> None:
@@ -38,12 +38,13 @@ def tiny_net_1982(key):
 
 @pytest.fixture
 def all_models(small_patterns):
-    configs = {
-        "hopfield_1982": {"model": {"name": "hopfield_1982"}},
-        "hopfield_1984": {"model": {"name": "hopfield_1984", "lam": 20.0}},
-        "hopfield_2016": {"model": {"name": "hopfield_2016", "n": 3, "energy": "power"}},
-    }
-    return {name: build_model(configs[name], small_patterns) for name in list_models()}
+    out = {}
+    for name in list_models():
+        try:
+            out[name] = build_model(default_test_config(name), small_patterns)
+        except ModuleNotFoundError:
+            continue
+    return out
 
 
 @pytest.fixture

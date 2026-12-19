@@ -124,3 +124,116 @@ def summarize(
     m, s = mean_sem(arr)
     lo, hi = bootstrap_ci(arr, stat=np.mean, rng=rng)
     return {"mean": m, "sem": s, "ci_lo": lo, "ci_hi": hi, "n": int(arr.size)}
+
+
+def fit_exponential_law(
+    x: np.ndarray | list[float], y: np.ndarray | list[float]
+) -> tuple[float, float, float, float]:
+    """Fit ``ln y = a + b * x``; returns ``(a, b, b_stderr, r2)``."""
+    x_arr = np.asarray(x, dtype=np.float64)
+    y_arr = np.asarray(y, dtype=np.float64)
+    mask = np.isfinite(x_arr) & np.isfinite(y_arr) & (y_arr > 0.0)
+    xv, ly = x_arr[mask], np.log(y_arr[mask])
+    if xv.size < 2:
+        return (float("nan"), float("nan"), float("nan"), float("nan"))
+    b, a = np.polyfit(xv, ly, 1)
+    pred = a + b * xv
+    ss_res = float(np.sum((ly - pred) ** 2))
+    ss_tot = float(np.sum((ly - np.mean(ly)) ** 2))
+    r2 = 1.0 - ss_res / ss_tot if ss_tot > 0.0 else 1.0
+    dof = max(1, xv.size - 2)
+    sxx = float(np.sum((xv - np.mean(xv)) ** 2))
+    b_stderr = float(np.sqrt((ss_res / dof) / sxx)) if sxx > 0.0 else float("nan")
+    return (float(a), float(b), b_stderr, float(r2))
+
+
+def compare_growth_models(
+    N: np.ndarray | list[float],
+    K: np.ndarray | list[float],
+    n_boot: int = 1000,
+    rng: np.random.Generator | None = None,
+) -> dict[str, Any]:
+    """Compare exponential (``ln K = a + alpha N``) vs power law (``ln K = c + p ln N``) by AIC."""
+    x = np.asarray(N, dtype=np.float64)
+    y = np.asarray(K, dtype=np.float64)
+    mask = np.isfinite(x) & np.isfinite(y) & (x > 0.0) & (y > 0.0)
+    x, y = x[mask], y[mask]
+    n_pts = int(x.size)
+    if n_pts < 3:
+        return {
+            "preferred": "insufficient_data",
+            "delta_aic_power_minus_exp": float("nan"),
+            "alpha_hat": float("nan"),
+            "alpha_ci": (float("nan"), float("nan")),
+            "p_hat": float("nan"),
+            "p_ci": (float("nan"), float("nan")),
+            "r2_exp": float("nan"),
+            "r2_power": float("nan"),
+        }
+
+    ly = np.log(y)
+    lx = np.log(x)
+    a_exp, alpha_hat, alpha_se, r2_exp = fit_exponential_law(x, y)
+    c_pow, p_hat, p_se, r2_pow = fit_power_law(x, y)
+
+    rss_exp = max(float(np.sum((ly - (a_exp + alpha_hat * x)) ** 2)), 1e-30)
+    rss_pow = max(float(np.sum((ly - (np.log(max(c_pow, 1e-30)) + p_hat * lx)) ** 2)), 1e-30)
+    # Same parameter count (k=2) on identical log-scale response ly -> AIC = n * ln(RSS/n) + 2k
+    aic_exp = n_pts * np.log(rss_exp / n_pts) + 4.0
+    aic_pow = n_pts * np.log(rss_pow / n_pts) + 4.0
+    delta_aic = float(aic_pow - aic_exp)  # > 0 favors exponential; >= 4 is strong preference
+
+    gen = rng if rng is not None else np.random.default_rng(0)
+    alphas, ps = [], []
+    for _ in range(int(n_boot)):
+        idx = gen.integers(0, n_pts, size=n_pts)
+        if np.unique(x[idx]).size < 2:
+            continue
+        _, ab, _, _ = fit_exponential_law(x[idx], y[idx])
+        _, pb, _, _ = fit_power_law(x[idx], y[idx])
+        if np.isfinite(ab):
+            alphas.append(ab)
+        if np.isfinite(pb):
+            ps.append(pb)
+    alpha_ci = (
+        (float(np.percentile(alphas, 2.5)), float(np.percentile(alphas, 97.5)))
+        if alphas
+        else (float("nan"), float("nan"))
+    )
+    p_ci = (
+        (float(np.percentile(ps, 2.5)), float(np.percentile(ps, 97.5)))
+        if ps
+        else (float("nan"), float("nan"))
+    )
+    if delta_aic >= 4.0:
+        preferred = "exponential"
+    elif delta_aic <= -4.0:
+        preferred = "power"
+    else:
+        preferred = "indistinguishable"
+
+    return {
+        "preferred": preferred,
+        "delta_aic_power_minus_exp": delta_aic,
+        "aic_exp": float(aic_exp),
+        "aic_power": float(aic_pow),
+        "alpha_hat": float(alpha_hat),
+        "alpha_stderr": float(alpha_se),
+        "alpha_ci": alpha_ci,
+        "p_hat": float(p_hat),
+        "p_stderr": float(p_se),
+        "p_ci": p_ci,
+        "r2_exp": float(r2_exp),
+        "r2_power": float(r2_pow),
+    }
+
+
+def mcnemar_exact(b01: int, b10: int) -> float:
+    """Two-sided exact McNemar p-value for paired discordant counts ``(b01, b10)``."""
+    from scipy import stats as scipy_stats
+
+    n_disc = int(b01) + int(b10)
+    if n_disc == 0:
+        return 1.0
+    k = min(int(b01), int(b10))
+    return float(scipy_stats.binomtest(k, n_disc, 0.5, alternative="two-sided").pvalue)

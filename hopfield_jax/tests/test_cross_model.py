@@ -78,3 +78,18 @@ def test_capacity_ordering_slow():
         khalfs[label] = capacity_half(ks, succs)
     assert abs(khalfs["h82"] - khalfs["dam_n2"]) < 1e-6
     assert khalfs["dam_n3"] >= khalfs["dam_n2"]
+
+
+def test_2017_jku_bridge_property():
+    from hopfield_jax.models.hopfield_2017 import ExpDenseAM
+    from hopfield_jax.models.hopfield_jku import mixture_closed_form
+
+    pats = random_patterns(make_key(40), K=10, N=16)
+    cues = random_states(make_key(41), 12, 16)
+    for beta in (0.5, 1.0, 2.0):
+        m17 = ExpDenseAM.fit(pats, {"model": {"name": "hopfield_2017", "beta": beta, "dynamics": "parallel1"}})
+        res = m17.recall(cues, make_key(42))
+        o = mixture_closed_form(pats, cues, beta)
+        gap = o - cues * jnp.tanh(beta)
+        expected = jnp.where(gap > 0.0, 1.0, jnp.where(gap < 0.0, -1.0, cues))
+        assert jnp.array_equal(res.state, expected)

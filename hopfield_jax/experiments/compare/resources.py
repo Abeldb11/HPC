@@ -1,4 +1,4 @@
-"""Parameter counts, MACs per recall, and wall-clock benchmarking."""
+"""Parameter counts, memory footprint, MACs per successful recall, and wall-clock throughput."""
 
 from __future__ import annotations
 
@@ -9,11 +9,26 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from hopfield_jax.core.metrics import cost_to_solution
+from hopfield_jax.core.metrics import cost_to_solution, recalled
 from hopfield_jax.core.patterns import flip_fraction, random_patterns
 from hopfield_jax.core.utils import Timer, make_key, save_result
 from hopfield_jax.experiments.run import ExperimentResult
-from hopfield_jax.models import build_from_variant
+from hopfield_jax.models import build_from_variant, select_variants
+
+
+def _stored_memory_bytes(model: Any) -> int:
+    if hasattr(model, "xi"):
+        return int(model.xi.size * model.xi.dtype.itemsize)
+    if hasattr(model, "T"):
+        return int(model.T.size * model.T.dtype.itemsize)
+    return int(model.n_params * 8)
+
+
+def _try_build(var: dict[str, Any], cfg: dict[str, Any], pats: jax.Array):
+    try:
+        return build_from_variant(var, cfg, pats)
+    except ModuleNotFoundError:
+        return None
 
 
 def param_count(cfg: dict[str, Any], mode: str, out_dir: Path, **kw: Any) -> ExperimentResult:
@@ -25,14 +40,17 @@ def param_count(cfg: dict[str, Any], mode: str, out_dir: Path, **kw: Any) -> Exp
         for N in N_list:
             K = max(2, int(round(rcfg["K_ratio"] * N)))
             pats = random_patterns(make_key(0, N, K), K, N)
-            for var in cfg["models"]:
-                model = build_from_variant(var, cfg, pats)
+            for var in select_variants(cfg):
+                model = _try_build(var, cfg, pats)
+                if model is None:
+                    continue
                 rows.append(
                     {
                         "variant": var["id"],
                         "N": N,
                         "K": K,
                         "n_params": model.n_params,
+                        "memory_bytes": _stored_memory_bytes(model),
                         "cost_per_update": model.cost_per_update(K),
                     }
                 )
@@ -45,21 +63,30 @@ def cost_per_recall(cfg: dict[str, Any], mode: str, out_dir: Path, **kw: Any) ->
     with timer:
         rcfg = cfg["protocol"]["resources"]
         N_list = rcfg["N_list"][:2] if mode == "quick" else rcfg["N_list"]
+        thresh = float(cfg["protocol"]["success"]["threshold"])
         rows = []
         for N in N_list:
             K = max(2, int(round(rcfg["K_ratio"] * N)))
             pats = random_patterns(make_key(0, N, K), K, N)
-            cues = flip_fraction(make_key(0, N, K, 1), pats[: min(K, 16)], 0.1)
-            for var in cfg["models"]:
-                model = build_from_variant(var, cfg, pats)
+            n_q = min(K, 16)
+            cues = flip_fraction(make_key(0, N, K, 1), pats[:n_q], 0.1)
+            for var in select_variants(cfg):
+                model = _try_build(var, cfg, pats)
+                if model is None:
+                    continue
                 res = model.recall(cues, make_key(0, N, K, 2))
                 macs = cost_to_solution(res.steps, model.cost_per_update(K), N)
+                ok = recalled(res.state, pats, jnp.arange(n_q), thresh=thresh)
+                succ_rate = float(jnp.mean(ok))
+                mean_macs = float(jnp.mean(macs))
                 rows.append(
                     {
                         "variant": var["id"],
                         "N": N,
                         "mean_steps": float(jnp.mean(res.steps)),
-                        "mean_macs": float(jnp.mean(macs)),
+                        "mean_macs": mean_macs,
+                        "success_rate": succ_rate,
+                        "macs_per_success": mean_macs / succ_rate if succ_rate > 0.0 else float("inf"),
                     }
                 )
         save_result(out_dir / "data" / "cost_per_recall", {"rows": rows})
@@ -74,15 +101,23 @@ def wall_clock(cfg: dict[str, Any], mode: str, out_dir: Path, **kw: Any) -> Expe
         K = max(2, int(round(rcfg["K_ratio"] * N)))
         repeats = int(rcfg["repeats"])
         pats = random_patterns(make_key(0, N, K), K, N)
-        cues = flip_fraction(make_key(0, N, K, 1), pats[: min(K, 16)], 0.1)
+        n_q = min(K, 16)
+        cues = flip_fraction(make_key(0, N, K, 1), pats[:n_q], 0.1)
         rows = []
-        for var in cfg["models"]:
-            model = build_from_variant(var, cfg, pats)
-            fn = jax.jit(lambda c, k: model.recall(c, k))
-            t_comp = Timer()
-            with t_comp:
-                out = fn(cues, make_key(0, 1))
-                jax.block_until_ready(out)
+        for var in select_variants(cfg):
+            model = _try_build(var, cfg, pats)
+            if model is None:
+                continue
+            is_jittable = bool(getattr(model, "jittable", True))
+            fn = jax.jit(lambda c, k: model.recall(c, k)) if is_jittable else (lambda c, k: model.recall(c, k))
+            if is_jittable:
+                t_comp = Timer()
+                with t_comp:
+                    out = fn(cues, make_key(0, 1))
+                    jax.block_until_ready(out)
+                compile_s = t_comp.elapsed
+            else:
+                compile_s = 0.0
             times = []
             for r in range(repeats):
                 t_run = Timer()
@@ -90,12 +125,18 @@ def wall_clock(cfg: dict[str, Any], mode: str, out_dir: Path, **kw: Any) -> Expe
                     out = fn(cues, make_key(0, r + 2))
                     jax.block_until_ready(out)
                 times.append(t_run.elapsed)
+            med = float(np.median(times))
             rows.append(
                 {
                     "variant": var["id"],
                     "N": N,
-                    "compile_s": t_comp.elapsed,
-                    "median_run_s": float(np.median(times)),
+                    "K": K,
+                    "jittable": is_jittable,
+                    "host_callback": model.describe().get("backend") == "hflayers",
+                    "compile_s": compile_s,
+                    "median_run_s": med,
+                    "throughput_qps": n_q / max(med, 1e-12),
+                    "memory_bytes": _stored_memory_bytes(model),
                     "device": str(jax.devices()[0]),
                 }
             )

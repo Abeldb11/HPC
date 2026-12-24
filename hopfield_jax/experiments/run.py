@@ -125,7 +125,7 @@ def plot_heatmap(
 
 
 def _load_registry() -> dict[str, dict[str, Callable[..., ExperimentResult]]]:
-    from hopfield_jax.experiments.compare import capacity, exponential, images, jku_classifier, resources, robustness, xor
+    from hopfield_jax.experiments.compare import capacity, exponential, images, jku_classifier, load_curve, resources, robustness, xor
     from hopfield_jax.experiments.reproduce import paper_1982, paper_1984, paper_2016, paper_2017
 
     return {
@@ -140,6 +140,7 @@ def _load_registry() -> dict[str, dict[str, Callable[..., ExperimentResult]]]:
         "resources": resources.EXPERIMENTS,
         "jku_classifier": jku_classifier.EXPERIMENTS,
         "robustness": robustness.EXPERIMENTS,
+        "load_curve": load_curve.EXPERIMENTS,
     }
 
 
@@ -296,7 +297,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     targets = (
-        ["paper_1982", "paper_2016", "paper_1984", "paper_2017", "capacity", "exponential", "xor", "images", "resources", "jku_classifier", "robustness"]
+        ["paper_1982", "paper_2016", "paper_1984", "paper_2017", "capacity", "exponential", "xor", "images", "resources", "jku_classifier", "robustness", "load_curve"]
         if args.all
         else ([args.target] if args.target else [])
     )
